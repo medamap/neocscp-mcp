@@ -1,15 +1,17 @@
 # NeoCSCP MCP
 
-**Operate a running NeoCSCP machine from an MCP client.** This repository provides a local, stdio-based MCP server that turns NeoCSCP's mailbox interface into named tools, a live machine-catalog resource, and an X1-family workflow prompt.
+**Operate a running NeoCSCP machine from an MCP client.** This repository provides a local, stdio-based MCP server that turns NeoCSCP's mailbox interface into named tools, live catalog resources, debugger hooks, and an X1-family workflow prompt.
 
 The server is a separate process: it writes mailbox requests and waits for the running emulator's replies. It does not include emulator code, ROMs, menu extracts, or a copy of NeoCSCP documentation. Machine and device information is queried from the active application.
 
 ## What an MCP client gets
 
-- Tools for the documented `device.*`, `observe.*`, `control.*`, `media.*`, and `menu.*` mailbox operations. Tool names use underscores, for example `control.key` becomes `control_key`.
+- Tools for the documented `device.*`, `observe.*`, `control.*`, `media.*`, `menu.*`, and `debugger.*` mailbox operations. Tool names use underscores, for example `control.key` becomes `control_key`.
 - `neocscp://machine-catalog`, which fetches the current catalog from the running application when read.
+- `neocscp://debugger-reference`, which returns the live catalog's debugger subsection; the running application remains authoritative for debugger arguments and breakpoint kinds.
 - `neocscp://operator-guide` and the `operate_x1_family` prompt for an in-context workflow.
 - `observe_screenshot`, which returns mailbox metadata and the captured PNG as an MCP image.
+- `debugger_hook_register`, `debugger_hook_list`, `debugger_hook_remove`, `debugger_wait`, and `debugger_frame_signature` for breakpoint notifications and polled screen conditions.
 
 ## Install
 
@@ -52,7 +54,7 @@ Configure the client to run this local command using stdio. Use absolute paths f
 
 After connecting, read `neocscp://machine-catalog` for the live device catalog and `neocscp://operator-guide` for operating notes. For example, call `control_key` with `{"action":"tap","virtual_key":"VK_A"}`, then `observe_screenshot` to inspect the displayed frame. The X1-family key names include values such as `VK_A` and `VK_RETURN`.
 
-The server checks the mailbox reply's outer status and preserves the decoded payload, including any `error` value. Deferred operations are matched by their unique request ID, so startup notifications and other replies do not get mistaken for the requested result.
+The server checks the mailbox reply's outer status and preserves the decoded payload, including any `error` value. Deferred operations are matched by their unique request ID, so startup notifications and other replies do not get mistaken for the requested result. Raw memory reads with `invalid_argument` and a positive `byte_count` are surfaced as `mcp_outcome: "partial_success"` so useful bytes are not mistaken for a failed tool call.
 
 ## Runtime compatibility
 
@@ -62,6 +64,7 @@ Live catalog access depends on the running machine binary routing the `device.ca
 
 - The mailbox directory is a session spool, not a reusable profile. Start a fresh one when starting a new emulator process.
 - Mailbox mode is headless on macOS. A screenshot tool reads the frame artifact produced by the running application; it does not take a screenshot of the desktop.
+- Read `neocscp://debugger-reference` before using debugger tools. Hook notifications arrive as MCP info-level logging messages; listen for logging notifications in the client.
 - `observe.tap_audio` events describe tap feedback, not PCM audio samples.
 - On PC-8001, mailbox hard reset does not enter the floppy IPL route.
 - Do not put ROM files in this repository; the running machine reads its own home folder.

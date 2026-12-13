@@ -11,9 +11,10 @@ from typing import Any
 
 from pydantic import Field
 from typing_extensions import Annotated
-from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.fastmcp import Context, FastMCP, Image
 
 from .mailbox import MailboxClient, MailboxError, MailboxReply
+from .hooks import HookError, HookManager
 
 
 COMMANDS: dict[str, str] = {
@@ -50,13 +51,37 @@ COMMANDS: dict[str, str] = {
     "menu.invoke": "Invoke a supported menu action by its command identifier.",
 }
 
+DEBUGGER_COMMANDS: dict[str, str] = {
+    "debugger.status": "Read the live debugger status.",
+    "debugger.break.set": "Set one catalog-declared execution or watch breakpoint.",
+    "debugger.break.clear": "Clear catalog-declared debugger breakpoints.",
+    "debugger.break.list": "List catalog-declared debugger breakpoints.",
+    "debugger.break.enable": "Enable catalog-declared debugger breakpoints.",
+    "debugger.break.disable": "Disable catalog-declared debugger breakpoints.",
+    "debugger.halt": "Halt the active CPU through its mailbox debugger.",
+    "debugger.resume": "Resume the active CPU through its mailbox debugger.",
+    "debugger.step": "Single-step the active CPU.",
+    "debugger.step_over": "Step over the current instruction.",
+    "debugger.registers": "Read the active CPU register snapshot.",
+    "debugger.register.read": "Read one named CPU register.",
+    "debugger.register.write": "Write one named CPU register.",
+    "debugger.disasm": "Disassemble a catalog-declared address range.",
+    "debugger.trace": "Read the active CPU trace.",
+    "debugger.symbols.load": "Load symbol text into the active debugger session.",
+    "debugger.symbols.list": "List symbols loaded in the active debugger session.",
+    "debugger.symbols.clear": "Clear symbols from the active debugger session.",
+    "debugger.target": "Select or list debugger targets.",
+}
+COMMANDS.update(DEBUGGER_COMMANDS)
+
 _GUIDE = """# Operating a local NeoCSCP session through MCP
 
 1. Start one NeoCSCP machine executable with `--mailbox-dir <fresh-directory>` and a valid `--home-ini <file>`.
 2. Point this MCP server at that same mailbox directory. The server communicates with the running process; it does not bundle emulator code or machine data.
 3. Read `neocscp://machine-catalog` to see devices reported by the live process. `device_catalog`, `device_describe`, and `device_dump` query that catalog directly.
 4. Use `control_*`, `media_*`, and `menu_*` tools as needed. Check replies for both the outer mailbox status and any payload `error` field.
-5. Call `observe_screenshot` to receive the PNG for the most recently presented display frame along with its metadata.
+5. Before debugger operations, read `neocscp://debugger-reference` for the active application's command arguments and breakpoint kinds. Use `debugger_hook_register` or `debugger_wait` for breakpoint and polled screen conditions.
+6. Call `observe_screenshot` to receive the PNG for the most recently presented display frame along with its metadata.
 
 Start a new mailbox directory for every emulator session. The macOS `--mailbox-dir` mode is windowless; use an ordinary launch when a visible app window is needed. The home ini must contain a `[home]` section with a `folder` entry pointing to an existing home directory. `observe.tap_audio` reports tap-feedback events, not PCM audio. A PC-8001 hard reset does not take the floppy IPL boot path.
 
@@ -65,7 +90,34 @@ For X1-family key input, `virtual_key` uses names such as `VK_A` or `VK_RETURN`;
 
 
 def _pretty_reply(reply: MailboxReply) -> str:
-    return json.dumps(reply.as_dict(), ensure_ascii=False, indent=2)
+    result = reply.as_dict()
+    if (
+        reply.envelope.get("status") == "invalid_argument"
+        and isinstance(reply.payload, dict)
+        and type(reply.payload.get("byte_count")) is int
+        and reply.payload["byte_count"] > 0
+    ):
+        # The application intentionally returns useful partial raw-read data
+        # with invalid_argument when a requested range extends past the end.
+        result["mcp_outcome"] = "partial_success"
+    return json.dumps(result, ensure_ascii=False, indent=2)
+
+
+def _find_debugger_section(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, dict):
+        section = value.get("debugger")
+        if isinstance(section, dict):
+            return section
+        for child in value.values():
+            found = _find_debugger_section(child)
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for child in value:
+            found = _find_debugger_section(child)
+            if found is not None:
+                return found
+    return None
 
 
 def _build_tool(server: FastMCP, mailbox: MailboxClient, command: str) -> None:
@@ -102,7 +154,7 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
         name="NeoCSCP Local Mailbox",
         instructions=(
             "Control a running NeoCSCP emulator through its local file mailbox. "
-            "Read neocscp://operator-guide and neocscp://machine-catalog first. "
+            "Read neocscp://operator-guide and neocscp://machine-catalog first; read neocscp://debugger-reference before debugger operations. "
             "The catalog is retrieved from the active emulator, not bundled data."
         ),
         log_level="WARNING",
@@ -118,6 +170,24 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
         try:
             reply = await asyncio.to_thread(mailbox.request, "device.catalog", {})
             return json.dumps(reply.payload, ensure_ascii=False, indent=2)
+        except (MailboxError, ValueError) as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+
+    @server.resource(
+        "neocscp://debugger-reference",
+        name="Live debugger reference",
+        description="Returns the debugger section from device.catalog on the running application.",
+        mime_type="application/json",
+    )
+    async def debugger_reference() -> str:
+        try:
+            reply = await asyncio.to_thread(mailbox.request, "device.catalog", {})
+            if reply.envelope.get("status") != "ok":
+                return json.dumps({"error": "device.catalog did not succeed", "envelope": reply.envelope}, ensure_ascii=False, indent=2)
+            section = _find_debugger_section(reply.payload)
+            if section is None:
+                return json.dumps({"error": "live catalog has no debugger section"}, ensure_ascii=False, indent=2)
+            return json.dumps(section, ensure_ascii=False, indent=2)
         except (MailboxError, ValueError) as exc:
             return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
 
@@ -140,11 +210,101 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
             "Use device_describe with the selected device_key, then send a small "
             "control_key action using a documented virtual_key. Call observe_screenshot "
             "after the action and inspect both the returned metadata and PNG image. "
+            "Before using debugger tools, read neocscp://debugger-reference for live arguments. "
             "Do not assume media is mounted; inspect media_slots or media_state first."
         )
 
     for command in COMMANDS:
         _build_tool(server, mailbox, command)
+
+    hook_manager = HookManager(mailbox)
+
+    async def debugger_frame_signature() -> str:
+        try:
+            return json.dumps(await hook_manager.frame_signature(), ensure_ascii=False, indent=2)
+        except (HookError, MailboxError, ValueError) as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+
+    server.tool(
+        name="debugger_frame_signature",
+        description="Return the live presented-frame SHA-256, dimensions, and 8x8 average-hash feature.",
+    )(debugger_frame_signature)
+
+    async def debugger_hook_register(
+        condition: Annotated[str, Field(description="break_hit, text_match, frame_hash, or image_feature")],
+        criteria: Annotated[dict[str, Any], Field(description="Condition object; see docs/DEBUGGING.md")],
+        once: Annotated[bool, Field(description="Stop after the first match when true.")] = True,
+        poll_interval_ms: Annotated[int, Field(description="Observation poll interval from 100 to 10000 ms.")] = 1000,
+        throttle_ms: Annotated[int, Field(description="Minimum interval between notifications; repeated values are coalesced.")] = 1000,
+        stable_for_ms: Annotated[int, Field(description="Required continuous match duration for observation conditions.")] = 0,
+        ctx: Context = None,
+    ) -> str:
+        async def notify(message: str) -> None:
+            await ctx.info(message)
+
+        try:
+            hook = await hook_manager.register(
+                condition,
+                criteria,
+                once=once,
+                poll_interval_ms=poll_interval_ms,
+                throttle_ms=throttle_ms,
+                stable_for_ms=stable_for_ms,
+                notify=notify,
+            )
+            return json.dumps(
+                {"hook_id": hook.hook_id, "condition": hook.condition, "once": hook.once, "state": hook.state},
+                ensure_ascii=False,
+                indent=2,
+            )
+        except (HookError, MailboxError, ValueError) as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+
+    server.tool(
+        name="debugger_hook_register",
+        description="Register a breakpoint or polled observation hook; matches arrive as MCP info notifications.",
+    )(debugger_hook_register)
+
+    async def debugger_hook_list() -> str:
+        return json.dumps(hook_manager.list_hooks(), ensure_ascii=False, indent=2)
+
+    server.tool(name="debugger_hook_list", description="List active and recently fired debugger hooks.")(debugger_hook_list)
+
+    async def debugger_hook_remove(
+        hook_id: Annotated[str, Field(description="Hook identifier returned by debugger_hook_register.")],
+    ) -> str:
+        return json.dumps(await hook_manager.remove(hook_id), ensure_ascii=False, indent=2)
+
+    server.tool(name="debugger_hook_remove", description="Remove one debugger hook and clear its owned breakpoint.")(debugger_hook_remove)
+
+    async def debugger_wait(
+        condition: Annotated[str, Field(description="break_hit, text_match, frame_hash, or image_feature")],
+        criteria: Annotated[dict[str, Any], Field(description="Same condition object accepted by debugger_hook_register.")],
+        timeout_seconds: Annotated[float, Field(description="Timeout from 0.1 to 3600 seconds.")] = 15.0,
+        poll_interval_ms: Annotated[int, Field(description="Observation poll interval from 100 to 10000 ms.")] = 1000,
+        stable_for_ms: Annotated[int, Field(description="Required continuous match duration for observation conditions.")] = 0,
+        ctx: Context = None,
+    ) -> str:
+        async def notify(message: str) -> None:
+            await ctx.info(message)
+
+        try:
+            result = await hook_manager.wait(
+                condition,
+                criteria,
+                timeout_seconds=timeout_seconds,
+                poll_interval_ms=poll_interval_ms,
+                stable_for_ms=stable_for_ms,
+                notify=notify,
+            )
+            return json.dumps(result, ensure_ascii=False, indent=2)
+        except (HookError, MailboxError, ValueError) as exc:
+            return json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False, indent=2)
+
+    server.tool(
+        name="debugger_wait",
+        description="Block until the same breakpoint or observation condition matches, or return a timeout result.",
+    )(debugger_wait)
 
     # A bounded generic entry point keeps the wrapper useful for mailbox topics
     # not yet given their own named tool without accepting arbitrary commands.
