@@ -25,6 +25,7 @@ COMMANDS: dict[str, str] = {
     "observe.targets": "Resolve observation targets such as devices or memory areas.",
     "observe.memory": "Read a bounded region of emulator memory.",
     "observe.screenshot": "Capture the latest presented display frame; the tool also returns its PNG image.",
+    "observe.shell.screenshot": "Capture the latest full application-window frame including the surrounding shell; the MCP result also includes its PNG image and frame metadata.",
     "observe.error": "Read the most recent observation error details.",
     "control.key": "Send one virtual-key action. Typical fields are action and virtual_key, for example tap and VK_A.",
     "control.key_send": "Send a sequence of virtual-key input events.",
@@ -81,9 +82,9 @@ _GUIDE = """# Operating a local NeoCSCP session through MCP
 3. Read `neocscp://machine-catalog` to see devices reported by the live process. `device_catalog`, `device_describe`, and `device_dump` query that catalog directly.
 4. Use `control_*`, `media_*`, and `menu_*` tools as needed. Check replies for both the outer mailbox status and any payload `error` field.
 5. Before debugger operations, read `neocscp://debugger-reference` for the active application's command arguments and breakpoint kinds. Use `debugger_hook_register` or `debugger_wait` for breakpoint and polled screen conditions.
-6. Call `observe_screenshot` to receive the PNG for the most recently presented display frame along with its metadata.
+6. Use `observe_screenshot` for the guest-only display frame, or `observe_shell_screenshot` for a shell-inclusive frame from the visible application. Both tools return metadata and the matching PNG image; select based on which frame you need to inspect.
 
-Start a new mailbox directory for every emulator session. The macOS `--mailbox-dir` mode is windowless; use an ordinary launch when a visible app window is needed. The home ini must contain a `[home]` section with a `folder` entry pointing to an existing home directory. `observe.tap_audio` reports tap-feedback events, not PCM audio. A PC-8001 hard reset does not take the floppy IPL boot path.
+Start a new mailbox directory for every emulator session. On macOS, mailbox mode is windowless by default; add `--windowed` when the visible application shell is needed for a shell-inclusive frame. The home ini must contain a `[home]` section with a `folder` entry pointing to an existing home directory. `observe.tap_audio` reports tap-feedback events, not PCM audio. A PC-8001 hard reset does not take the floppy IPL boot path.
 
 For X1-family key input, `virtual_key` uses names such as `VK_A` or `VK_RETURN`; a successful reply may identify the resolved key as `Keyboard.Legacy.VK_A`. Media paths are passed to the running app and should refer to files accessible on this computer.
 """
@@ -135,7 +136,7 @@ def _build_tool(server: FastMCP, mailbox: MailboxClient, command: str) -> None:
         except (MailboxError, ValueError) as exc:
             return f"Mailbox request failed: {exc}"
         result: list[Any] = [_pretty_reply(reply)]
-        if command == "observe.screenshot":
+        if command in {"observe.screenshot", "observe.shell.screenshot"}:
             image_path = mailbox.image_for_reply(reply)
             if image_path is not None:
                 try:
@@ -322,7 +323,7 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
         except (MailboxError, ValueError) as exc:
             return f"Mailbox request failed: {exc}"
         result: list[Any] = [_pretty_reply(reply)]
-        if command == "observe.screenshot":
+        if command in {"observe.screenshot", "observe.shell.screenshot"}:
             image_path = mailbox.image_for_reply(reply)
             if image_path is not None:
                 result.append(Image(path=image_path))

@@ -11,6 +11,7 @@ The server is a separate process: it writes mailbox requests and waits for the r
 - `neocscp://debugger-reference`, which returns the live catalog's debugger subsection; the running application remains authoritative for debugger arguments and breakpoint kinds.
 - `neocscp://operator-guide` and the `operate_x1_family` prompt for an in-context workflow.
 - `observe_screenshot`, which returns mailbox metadata and the captured PNG as an MCP image.
+- `observe_shell_screenshot`, which returns mailbox metadata and the shell-inclusive frame as an MCP image.
 - `debugger_hook_register`, `debugger_hook_list`, `debugger_hook_remove`, `debugger_wait`, and `debugger_frame_signature` for breakpoint notifications and polled screen conditions.
 
 ## Install
@@ -32,7 +33,7 @@ printf '[home]\nfolder = %s\n' "$HOME/Documents/NeoCSCP/x1turboROM" > /tmp/x1tur
 /path/to/x1turbo --mailbox-dir "$HOME/.local/share/neocscp/sessions/x1turbo-01" --home-ini /tmp/x1turbo-mcp.ini
 ```
 
-The home directory should already exist. The ini needs a `[home]` section and a `folder` entry. On macOS, mailbox mode runs without an emulator window; launch normally (without `--mailbox-dir`) when a visible window is required.
+The home directory should already exist. The ini needs a `[home]` section and a `folder` entry. On macOS, mailbox mode is windowless by default; add `--windowed` to show the application window and make a shell-inclusive frame available. Keep `--mailbox-dir` enabled for MCP communication.
 
 ## Connect an MCP client
 
@@ -63,7 +64,7 @@ Live catalog access depends on the running machine binary routing the `device.ca
 ## Important behavior
 
 - The mailbox directory is a session spool, not a reusable profile. Start a fresh one when starting a new emulator process.
-- Mailbox mode is headless on macOS. A screenshot tool reads the frame artifact produced by the running application; it does not take a screenshot of the desktop.
+- Mailbox mode is windowless on macOS by default; use `--windowed` when `observe_shell_screenshot` needs the visible application shell. Screenshot tools return app-produced frame artifacts, not arbitrary desktop captures.
 - Read `neocscp://debugger-reference` before using debugger tools. Hook notifications arrive as MCP info-level logging messages; listen for logging notifications in the client.
 - `observe.tap_audio` events describe tap feedback, not PCM audio samples.
 - On PC-8001, mailbox hard reset does not enter the floppy IPL route.

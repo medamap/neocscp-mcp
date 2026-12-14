@@ -45,6 +45,43 @@ def test_raw_read_with_partial_data_remains_a_successful_mcp_result() -> None:
     assert result["mcp_outcome"] == "partial_success"
 
 
+def test_shell_screenshot_tool_returns_metadata_and_image_content(tmp_path: Path) -> None:
+    from base64 import b64decode
+
+    from mcp.types import ImageContent
+
+    image_bytes = b"shell-frame-png"
+    image_path = tmp_path / "shell-frame.png"
+    image_path.write_bytes(image_bytes)
+
+    class ShellScreenshotMailbox:
+        def request(self, command: str, payload=None) -> MailboxReply:
+            assert command == "observe.shell.screenshot"
+            assert payload == {}
+            return MailboxReply(
+                "r1",
+                command,
+                {"status": "ok"},
+                {"frame_width": 1649, "frame_height": 1040},
+            )
+
+        def image_for_reply(self, reply: MailboxReply) -> Path:
+            assert reply.request_id == "r1"
+            return image_path
+
+    server = create_server(ShellScreenshotMailbox())  # type: ignore[arg-type]
+
+    result = asyncio.run(server.call_tool("observe_shell_screenshot", {}))
+
+    assert json.loads(result[0].text)["payload"] == {
+        "frame_width": 1649,
+        "frame_height": 1040,
+    }
+    assert isinstance(result[1], ImageContent)
+    assert result[1].mimeType == "image/png"
+    assert b64decode(result[1].data) == image_bytes
+
+
 def test_debugger_reference_reads_the_live_catalog_section() -> None:
     expected = {"commands": [{"name": "debugger.status"}], "break_kinds": ["bp"]}
 
