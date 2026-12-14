@@ -79,14 +79,14 @@ _GUIDE = """# Operating a local NeoCSCP session through MCP
 
 1. Start one NeoCSCP machine executable with `--mailbox-dir <fresh-directory>` and a valid `--home-ini <file>`.
 2. Point this MCP server at that same mailbox directory. The server communicates with the running process; it does not bundle emulator code or machine data.
-3. Read `neocscp://machine-catalog` to see devices reported by the live process. `device_catalog`, `device_describe`, and `device_dump` query that catalog directly.
-4. Use `control_*`, `media_*`, and `menu_*` tools as needed. Check replies for both the outer mailbox status and any payload `error` field.
+3. Read `neocscp://machine-catalog` before choosing machine-specific devices, targets, or keys. The running process is authoritative; `device_catalog`, `device_describe`, and `device_dump` query its live catalog directly.
+4. Use `control_*`, `media_*`, and `menu_*` tools as needed. Choose only identifiers and values supported by the live catalog or machine reference, and check replies for both the outer mailbox status and any payload `error` field.
 5. Before debugger operations, read `neocscp://debugger-reference` for the active application's command arguments and breakpoint kinds. Use `debugger_hook_register` or `debugger_wait` for breakpoint and polled screen conditions.
 6. Use `observe_screenshot` for the guest-only display frame, or `observe_shell_screenshot` for a shell-inclusive frame from the visible application. Both tools return metadata and the matching PNG image; select based on which frame you need to inspect.
 
-Start a new mailbox directory for every emulator session. On macOS, mailbox mode is windowless by default; add `--windowed` when the visible application shell is needed for a shell-inclusive frame. The home ini must contain a `[home]` section with a `folder` entry pointing to an existing home directory. `observe.tap_audio` reports tap-feedback events, not PCM audio. A PC-8001 hard reset does not take the floppy IPL boot path.
+Start a new mailbox directory for every application session. Mailbox control and display mode are independent: use `--windowed` when the visible application shell is needed for a shell-inclusive frame, and use `--headless` only when headless execution is intended. The home ini must contain a `[home]` section with a `folder` entry pointing to an existing home directory. `observe.tap_audio` reports tap-feedback events, not PCM audio. A PC-8001 hard reset does not take the floppy IPL boot path.
 
-For X1-family key input, `virtual_key` uses names such as `VK_A` or `VK_RETURN`; a successful reply may identify the resolved key as `Keyboard.Legacy.VK_A`. Media paths are passed to the running app and should refer to files accessible on this computer.
+For `control_key` and `control_key_send`, use virtual-key names documented by the live catalog or the active machine reference. Names such as `VK_A` and `VK_RETURN` are examples only when that machine documents them; never infer a key set from another machine. Media paths are passed to the running app and should refer to files accessible on this computer.
 """
 
 
@@ -202,17 +202,35 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
         return _GUIDE
 
     @server.prompt(
-        name="operate_x1_family",
-        description="A short MCP workflow for exploring and operating an X1-family session.",
+        name="operate_machine",
+        description="A machine-agnostic MCP workflow grounded in the running machine's live catalog.",
     )
-    def operate_x1_family() -> str:
+    async def operate_machine() -> str:
+        try:
+            reply = await asyncio.to_thread(mailbox.request, "device.catalog", {})
+            if reply.envelope.get("status") == "ok":
+                catalog: Any = reply.payload
+            else:
+                catalog = {
+                    "error": "device.catalog did not succeed",
+                    "envelope": reply.envelope,
+                    "payload": reply.payload,
+                }
+        except (MailboxError, ValueError) as exc:
+            catalog = {"error": str(exc)}
+        live_catalog = json.dumps(catalog, ensure_ascii=False, indent=2)
         return (
-            "Read neocscp://operator-guide and neocscp://machine-catalog. "
-            "Use device_describe with the selected device_key, then send a small "
-            "control_key action using a documented virtual_key. Call observe_screenshot "
-            "after the action and inspect both the returned metadata and PNG image. "
-            "Before using debugger tools, read neocscp://debugger-reference for live arguments. "
-            "Do not assume media is mounted; inspect media_slots or media_state first."
+            "Read neocscp://operator-guide and neocscp://machine-catalog first. "
+            "Treat the live catalog below as authoritative for this running machine: "
+            "use only device keys, target keys, operation names, and virtual-key values it documents. "
+            "Do not assume a machine family, device layout, or key set from a prior session. "
+            "Use device_describe for a selected catalog device, then make a small control_key action "
+            "with a key documented for this machine. Call observe_screenshot after the action and "
+            "inspect its metadata and PNG image. Before debugger operations, read "
+            "neocscp://debugger-reference for live arguments. Inspect media_slots or media_state "
+            "before assuming media is mounted.\n\n"
+            "Live catalog returned by device.catalog:\n```json\n"
+            f"{live_catalog}\n```"
         )
 
     for command in COMMANDS:

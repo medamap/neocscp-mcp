@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live MCP E2E smoke test for a supplied macOS x1turbo executable."""
+"""X1-specific live MCP E2E smoke-test fixture for a supplied x1turbo executable."""
 from __future__ import annotations
 
 import argparse
@@ -129,8 +129,8 @@ def has_bundle_resources(app: Path) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--app-binary", required=True, type=Path, help="Path to x1turbo or x1turbo.app/Contents/MacOS/x1turbo-real")
-    parser.add_argument("--home-folder", required=True, type=Path, help="Existing x1turbo ROM home; required ROM/font files are linked into the temporary test home")
+    parser.add_argument("--app-binary", required=True, type=Path, help="Path to the X1 fixture executable or x1turbo.app/Contents/MacOS/x1turbo-real")
+    parser.add_argument("--home-folder", required=True, type=Path, help="Existing X1 fixture ROM home; required ROM/font files are linked into the temporary test home")
     parser.add_argument("--app-cwd", type=Path, help="Optional persistent asset root for a non-bundled executable")
     parser.add_argument("--work-dir", type=Path, default=REPO / ".test-run", help="Ignored directory for a fresh test session")
     parser.add_argument("--startup-timeout", type=float, default=15.0)
@@ -180,6 +180,7 @@ def main() -> int:
                 str(app),
                 "--mailbox-dir", str(mailbox_dir),
                 "--home-ini", str(home_ini),
+                "--headless",
                 "--config", str(shell_config),
                 "--machine", "x1turbo",
                 "--backend", "coregraphics",

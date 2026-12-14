@@ -27,7 +27,47 @@ def test_server_advertises_mailbox_topics_and_context(tmp_path: Path) -> None:
     assert "neocscp://operator-guide" in resource_uris
 
     prompts = server._prompt_manager.list_prompts()
-    assert "operate_x1_family" in {prompt.name for prompt in prompts}
+    prompt_names = {prompt.name for prompt in prompts}
+    assert "operate_machine" in prompt_names
+    assert "operate_x1_family" not in prompt_names
+
+
+def test_operate_machine_prompt_uses_live_catalog_and_general_guidance(tmp_path: Path) -> None:
+    catalog = {
+        "machine": {"name": "TestMachine-42"},
+        "devices": [{"device_key": "main", "virtual_keys": ["F13"]}],
+    }
+
+    class CatalogMailbox:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        def request(self, command: str, payload=None) -> MailboxReply:
+            self.calls.append((command, dict(payload or {})))
+            return MailboxReply("catalog-1", command, {"status": "ok"}, catalog)
+
+    mailbox = CatalogMailbox()
+    server = create_server(mailbox)  # type: ignore[arg-type]
+    messages = asyncio.run(server._prompt_manager.render_prompt("operate_machine"))
+    prompt_text = "\n".join(
+        item.content.text if hasattr(item.content, "text") else str(item.content)
+        for item in messages
+    )
+
+    assert mailbox.calls == [("device.catalog", {})]
+    assert "TestMachine-42" in prompt_text
+    assert "F13" in prompt_text
+    assert "live catalog below as authoritative" in prompt_text
+    assert "Do not assume a machine family" in prompt_text
+
+    async def read_guide() -> str:
+        contents = await server.read_resource("neocscp://operator-guide")
+        return contents[0].content
+
+    guide = asyncio.run(read_guide())
+    assert "--headless" in guide
+    assert "live catalog" in guide
+    assert "X1-family" not in guide
 
 
 def test_raw_read_with_partial_data_remains_a_successful_mcp_result() -> None:
