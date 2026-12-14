@@ -1,43 +1,46 @@
 # NeoCSCP MCP
 
-**Operate a running NeoCSCP machine from an MCP client.** This repository provides a local, stdio-based MCP server that turns NeoCSCP's mailbox interface into named tools, live catalog resources, debugger hooks, and an X1-family workflow prompt.
+日本語版: [README.md](README.md) | English: [README_en.md](README_en.md)
 
-The server is a separate process: it writes mailbox requests and waits for the running emulator's replies. It does not include emulator code, ROMs, menu extracts, or a copy of NeoCSCP documentation. Machine and device information is queried from the active application.
+**MCPクライアントから、稼働中のNeoCSCPマシンを操作します。** このリポジトリはローカルのstdioベースMCPサーバーを提供し、NeoCSCPのメールボックスインターフェースを名前付きツール、ライブカタログresource、デバッガーhook、機種に依存しないworkflow promptとして公開します。
 
-## What an MCP client gets
+サーバーは別プロセスとして動作し、メールボックスに要求を書き込み、稼働中アプリケーションからの応答を待ちます。エミュレーターのコード、ROM、メニュー抽出データ、NeoCSCPのドキュメント複製は含みません。マシンとデバイスの情報は、現在動作しているアプリケーションから取得します。
 
-- Tools for the documented `device.*`, `observe.*`, `control.*`, `media.*`, `menu.*`, and `debugger.*` mailbox operations. Tool names use underscores, for example `control.key` becomes `control_key`.
-- `neocscp://machine-catalog`, which fetches the current catalog from the running application when read.
-- `neocscp://debugger-reference`, which returns the live catalog's debugger subsection; the running application remains authoritative for debugger arguments and breakpoint kinds.
-- `neocscp://operator-guide` and the `operate_x1_family` prompt for an in-context workflow.
-- `observe_screenshot`, which returns mailbox metadata and the captured PNG as an MCP image.
-- `observe_shell_screenshot`, which returns mailbox metadata and the shell-inclusive frame as an MCP image.
-- `debugger_hook_register`, `debugger_hook_list`, `debugger_hook_remove`, `debugger_wait`, and `debugger_frame_signature` for breakpoint notifications and polled screen conditions.
+## MCPクライアントから利用できるもの
 
-## Install
+- ドキュメント化された `device.*`、`observe.*`、`control.*`、`media.*`、`menu.*`、`debugger.*` の各メールボックス操作に対応するツール。ツール名ではドットをアンダースコアに置き換えます。たとえば `control.key` は `control_key` になります。
+- 読み込むたびに稼働中アプリケーションから現在のカタログを取得する `neocscp://machine-catalog`。
+- ライブカタログ内のdebugger部分を返す `neocscp://debugger-reference`。debuggerの引数やbreakpointの種類は、稼働中アプリケーションの情報が正本です。
+- ライブカタログに基づいた操作手順prompt `operate_machine` と、`neocscp://operator-guide`。
+- メールボックスのmetadataと取得したPNGをMCP imageとして返す `observe_screenshot`。
+- shellを含むフレームをmetadataおよびMCP imageとして返す `observe_shell_screenshot`。
+- breakpoint通知やポーリング式の画面条件に使う `debugger_hook_register`、`debugger_hook_list`、`debugger_hook_remove`、`debugger_wait`、`debugger_frame_signature`。
 
-Python 3.10 or later is required. From this repository:
+## ワンショットセットアップ
 
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -e .
-```
-
-## Start a mailbox session
-
-Launch the desired NeoCSCP machine executable separately, using a **new mailbox directory for every emulator session** and a home ini that points to an existing machine home:
+Python 3.10以降が必要です。リポジトリのルートから次を実行します。
 
 ```sh
-mkdir -p "$HOME/.local/share/neocscp/sessions/x1turbo-01"
-printf '[home]\nfolder = %s\n' "$HOME/Documents/NeoCSCP/x1turboROM" > /tmp/x1turbo-mcp.ini
-/path/to/x1turbo --mailbox-dir "$HOME/.local/share/neocscp/sessions/x1turbo-01" --home-ini /tmp/x1turbo-mcp.ini
+bash scripts/setup.sh
 ```
 
-The home directory should already exist. The ini needs a `[home]` section and a `folder` entry. On macOS, mailbox mode is windowless by default; add `--windowed` to show the application window and make a shell-inclusive frame available. Keep `--mailbox-dir` enabled for MCP communication.
+このスクリプトは `.venv` を作成し、パッケージとテスト用依存関係をインストールし、メールボックスdirectoryを用意して、絶対パス入りのMCPクライアント設定JSONを出力します。別のdirectoryを使う場合は `NEOCSCP_MAILBOX_DIR` を設定してください。セットアップで作られるメールボックスは、NeoCSCPアプリケーションを起動するまでは空の接続先です。このリポジトリを渡されたLLM向けの手順は [SETUP.md](SETUP.md) にあります。
 
-## Connect an MCP client
+## メールボックスセッションの開始
 
-Configure the client to run this local command using stdio. Use absolute paths for both the Python executable and mailbox directory:
+アプリケーションの実行ファイルと、既存のマシンhome folderを指定して、セッション開始helperを使います。
+
+```sh
+.venv/bin/python scripts/start_session.py \
+  --app-binary /path/to/neocscp-machine \
+  --home-folder "$HOME/Documents/NeoCSCP/machine-home"
+```
+
+helperは毎回新しいメールボックスdirectoryとhome iniを作り、`--mailbox-dir` と `--home-ini` を付けてアプリケーションを起動し、メールボックスspoolの作成を待ってから、対応するMCPクライアント設定を出力します。アプリケーションshellを表示する場合は `--windowed` を追加し、headless実行を意図する場合に限り `--headless` を明示します。メールボックス制御と表示モードは独立しています。
+
+## MCPクライアントの接続
+
+セットアップスクリプトとセッションhelperは、次の形式のJSONを出力します。絶対パスのinterpreterとメールボックスdirectoryを含め、実際に出力されたJSONをそのまま使ってください。
 
 ```json
 {
@@ -53,37 +56,36 @@ Configure the client to run this local command using stdio. Use absolute paths f
 }
 ```
 
-After connecting, read `neocscp://machine-catalog` for the live device catalog and `neocscp://operator-guide` for operating notes. For example, call `control_key` with `{"action":"tap","virtual_key":"VK_A"}`, then `observe_screenshot` to inspect the displayed frame. The X1-family key names include values such as `VK_A` and `VK_RETURN`.
+接続後、稼働中デバイスのカタログを確認するには `neocscp://machine-catalog` を、操作メモを確認するには `neocscp://operator-guide` を読みます。たとえば、稼働中マシンのカタログに `VK_A` が記載されている場合、`control_key` に `{"action":"tap","virtual_key":"VK_A"}` を渡し、その後 `observe_screenshot` を呼び出して画面を確認できます。別のマシンで使ったキー名やデバイス構成をそのまま仮定しないでください。
 
-The server checks the mailbox reply's outer status and preserves the decoded payload, including any `error` value. Deferred operations are matched by their unique request ID, so startup notifications and other replies do not get mistaken for the requested result. Raw memory reads with `invalid_argument` and a positive `byte_count` are surfaced as `mcp_outcome: "partial_success"` so useful bytes are not mistaken for a failed tool call.
+サーバーはメールボックス応答の外側statusを確認し、`error`を含むdecode済みpayloadを保持します。deferred操作は固有のrequest IDで照合するため、起動通知など別の応答を要求の結果と取り違えません。`invalid_argument` かつ `byte_count` が正数となるraw memory readは `mcp_outcome: "partial_success"` として提示され、有用な取得byteを失敗扱いにしません。
 
-## Runtime compatibility
+## 実行時の互換性
 
-Live catalog access depends on the running machine binary routing the `device.catalog` mailbox command to its catalog controller. This server does not fabricate or bundle catalog data. If the binary replies with `unsupported` / `unknown_command`, use a build with that mailbox handler enabled; the E2E script reports the catalog blocker while still checking key input and frame capture.
+ライブカタログを利用するには、稼働中マシンbinaryが `device.catalog` メールボックスcommandをカタログcontrollerへ転送する必要があります。このサーバーはカタログデータを捏造したり同梱したりしません。binaryが `unsupported` / `unknown_command` を返す場合は、そのメールボックスhandlerが有効なbuildを使ってください。X1専用のE2E fixtureは、カタログが利用できない場合も、キー入力とフレーム取得を検査しつつ阻害要因を報告します。
 
-## Important behavior
+## 重要な動作
 
-- The mailbox directory is a session spool, not a reusable profile. Start a fresh one when starting a new emulator process.
-- Mailbox mode is windowless on macOS by default; use `--windowed` when `observe_shell_screenshot` needs the visible application shell. Screenshot tools return app-produced frame artifacts, not arbitrary desktop captures.
-- Read `neocscp://debugger-reference` before using debugger tools. Hook notifications arrive as MCP info-level logging messages; listen for logging notifications in the client.
-- `observe.tap_audio` events describe tap feedback, not PCM audio samples.
-- On PC-8001, mailbox hard reset does not enter the floppy IPL route.
-- Do not put ROM files in this repository; the running machine reads its own home folder.
+- メールボックスdirectoryはsession spoolであり、再利用するprofileではありません。アプリケーションprocessを起動するたびに新しいものを使います。
+- メールボックス制御と表示モードは独立しています。`observe_shell_screenshot` でアプリケーションshellを含める場合は `--windowed` を使います。headless実行になるのは `--headless` を明示したときだけです。screenshot toolが返すのはアプリケーション生成のframe artifactであり、任意のdesktop captureではありません。
+- debugger toolの使用前に `neocscp://debugger-reference` を読みます。hook通知はMCPのinfoレベルlogging messageとして届くため、クライアント側でlogging通知を受け取ってください。
+- `observe.tap_audio` eventはtap feedbackを表し、PCM audio sampleではありません。
+- PC-8001では、メールボックス経由のhard resetはfloppy IPLの経路に入りません。
+- ROM fileをこのリポジトリに入れないでください。稼働中マシンは自身のhome folderを読み込みます。
 
-## Development and E2E
+## 開発とE2E
 
 ```sh
-.venv/bin/python -m pip install -e '.[test]'
 .venv/bin/python -m pytest
 
-# Optional live smoke test; starts the supplied x1turbo executable headlessly.
+# Optional X1-specific fixture smoke test; the fixture passes --headless explicitly.
 .venv/bin/python scripts/e2e_x1turbo.py \
   --app-binary /path/to/x1turbo \
   --home-folder "$HOME/Documents/NeoCSCP/x1turboROM"
 ```
 
-The smoke test creates a private per-run home ini and mailbox beneath `.test-run/`. It symlinks only the required X1 ROM/font files from the supplied home into that temporary home, connects through the MCP Python client, reads the live catalog, sends a key, and verifies that `observe_screenshot` returns a PNG image block.
+X1専用smoke-test fixtureは、runごとにprivateなhome iniとメールボックスを `.test-run/` の下に作成します。指定されたhomeから必要なX1 ROM/font fileだけを一時homeへsymlinkし、MCP Python clientを通じて接続してライブカタログを読み、キーを送り、`observe_screenshot` がPNG image blockを返すことを確認します。
 
-## License
+## ライセンス
 
-This repository is licensed under the MIT License. It is maintained separately from the NeoCSCP source tree; no GPL source or documentation text is copied here.
+このリポジトリはMIT Licenseで公開されています。NeoCSCPのsource treeとは別に管理し、GPLのsourceやドキュメント本文は複製していません。
