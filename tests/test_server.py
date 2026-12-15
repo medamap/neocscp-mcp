@@ -105,6 +105,8 @@ def test_x1_text_guide_uses_declared_targets_and_live_catalog_is_forwarded() -> 
     assert "R1, R6, and R9" in guide
     assert "do not infer a header or stride" in guide
     assert "raw `devN.state` bytes" in guide
+    assert "Display device's `text_vram` and `attribute_vram` raw regions" in guide
+    assert "IOBUS's graphics `vram.planes`" in guide
 
 
 def test_autokey_text_tools_forward_program_payload_and_document_native_pacing() -> None:
