@@ -15,6 +15,8 @@
 - メールボックスのmetadataと取得したPNGをMCP imageとして返す `observe_screenshot`。
 - shellを含むフレームをmetadataおよびMCP imageとして返す `observe_shell_screenshot`。
 - breakpoint通知やポーリング式の画面条件に使う `debugger_hook_register`、`debugger_hook_list`、`debugger_hook_remove`、`debugger_wait`、`debugger_frame_signature`。
+- `launch_machine` prompt/toolでアプリ探索から起動まで行い、質問への返答は `wizard_answer` に渡します。起動済みアプリへの `attach_session`、現在の `session_status`、`close_session` も利用できます。
+- サーバーは `--mailbox-dir` なしで起動でき、接続先がない場合もメールボックスtoolは構造化 `no_session` を返します。従来のbound起動も引き続き利用できます。
 
 ## ワンショットセットアップ
 
@@ -24,11 +26,17 @@ Python 3.10以降が必要です。リポジトリのルートから次を実行
 bash scripts/setup.sh
 ```
 
-このスクリプトは `.venv` を作成し、パッケージとテスト用依存関係をインストールし、メールボックスdirectoryを用意して、絶対パス入りのMCPクライアント設定JSONを出力します。別のdirectoryを使う場合は `NEOCSCP_MAILBOX_DIR` を設定してください。セットアップで作られるメールボックスは、NeoCSCPアプリケーションを起動するまでは空の接続先です。このリポジトリを渡されたLLM向けの手順は [SETUP.md](SETUP.md) にあります。
+このスクリプトは `.venv` とテスト用依存関係を用意し、メールボックスに事前接続しないMCPクライアント設定JSONを出力します。既知のアプリ格納先を探索対象にする場合は、環境変数 `NEOCSCP_APP_ROOT` またはserver設定の `--app-root` を使います。このリポジトリを渡されたLLM向けの手順は [SETUP.md](SETUP.md) にあります。
 
-## メールボックスセッションの開始
+## MCPから起動する（推奨）
 
-アプリケーションの実行ファイルと、既存のマシンhome folderを指定して、セッション開始helperを使います。
+セットアップが出力するunbound設定でMCPサーバーを起動し、`launch_machine` promptまたはtoolに希望する機種名（例: `PC-8001`）を渡します。ウィザードは `NEOCSCP_APP_ROOT`、serverの `--app-root` の順に実在するアプリを探します。候補が複数なら選択肢を返し、機種を推測して起動することはありません。探索先が見つからない場合は、`wizard_answer` でアプリを含むフォルダを指定できます。
+
+ウィザードは選んだアプリのiniから `[home] folder` を読み取ります。値がない場合はhome folderを尋ね、ディレクトリが存在しない場合は作成前に確認します。確認後にiniを設定し、新しいmailboxを使ってアプリを起動、ライブ `device.catalog` の応答を確認してから接続します。質問は `wizard_answer` に返し、起動後は `neocscp://machine-catalog` を読んでください。`session_status` は現在の接続とPIDを、`close_session` はウィザードが起動したアプリの終了を扱います。
+
+## 手動起動と接続（fallback）
+
+起動済みアプリへ手動で接続する場合は、既存のmailbox directoryを `attach_session` に渡します。必要なら、アプリ実行ファイルと既存home folderを使うhelperで新しいセッションを用意できます。
 
 ```sh
 .venv/bin/python scripts/start_session.py \
@@ -36,11 +44,11 @@ bash scripts/setup.sh
   --home-folder "$HOME/Documents/NeoCSCP/machine-home"
 ```
 
-helperは毎回新しいメールボックスdirectoryとhome iniを作り、`--mailbox-dir` と `--home-ini` を付けてアプリケーションを起動し、メールボックスspoolの作成を待ってから、対応するMCPクライアント設定を出力します。アプリケーションshellを表示する場合は `--windowed` を追加し、headless実行を意図する場合に限り `--headless` を明示します。メールボックス制御と表示モードは独立しています。
+helperは新しいmailbox directoryとhome iniを作り、`--mailbox-dir` と `--home-ini` を付けてアプリを起動し、spoolを待ってbound形式のMCP設定を出力します。`--windowed` は表示shell用、`--headless` は明示的にheadless実行する場合に限り使います。server終了時に終了するのはウィザード起動アプリだけで、attachしたアプリは停止しません。
 
 ## MCPクライアントの接続
 
-セットアップスクリプトとセッションhelperは、次の形式のJSONを出力します。絶対パスのinterpreterとメールボックスdirectoryを含め、実際に出力されたJSONをそのまま使ってください。
+セットアップスクリプトはunbound形式、セッションhelperはbound形式のJSONを出力します。セットアップ後は、実際に出力されたJSONをそのまま使ってください。
 
 ```json
 {
@@ -48,15 +56,16 @@ helperは毎回新しいメールボックスdirectoryとhome iniを作り、`--
     "neocscp": {
       "command": "/absolute/path/to/neocscp-mcp/.venv/bin/python",
       "args": [
-        "-m", "neocscp_mcp",
-        "--mailbox-dir", "/absolute/path/to/mailbox-session"
+        "-m", "neocscp_mcp"
       ]
     }
   }
 }
 ```
 
-接続後、稼働中デバイスのカタログを確認するには `neocscp://machine-catalog` を、操作メモを確認するには `neocscp://operator-guide` を読みます。たとえば、稼働中マシンのカタログに `VK_A` が記載されている場合、`control_key` に `{"action":"tap","virtual_key":"VK_A"}` を渡し、その後 `observe_screenshot` を呼び出して画面を確認できます。別のマシンで使ったキー名やデバイス構成をそのまま仮定しないでください。
+探索rootを固定する場合は、`args` に `"--app-root", "/absolute/path/to/Apps"` を追加できます。手動fallback用のbound設定は `scripts/start_session.py` が出力するJSONを使います。
+
+接続後は `neocscp://operator-guide` を読み、ウィザードで起動したマシンのカタログを `neocscp://machine-catalog` から確認します。たとえばライブカタログに `VK_A` が記載されている場合、`control_key` に `{"action":"tap","virtual_key":"VK_A"}` を渡し、その後 `observe_screenshot` を呼び出して画面を確認できます。別のマシンで使ったキー名やデバイス構成をそのまま仮定しないでください。
 
 サーバーはメールボックス応答の外側statusを確認し、`error`を含むdecode済みpayloadを保持します。deferred操作は固有のrequest IDで照合するため、起動通知など別の応答を要求の結果と取り違えません。`invalid_argument` かつ `byte_count` が正数となるraw memory readは `mcp_outcome: "partial_success"` として提示され、有用な取得byteを失敗扱いにしません。
 

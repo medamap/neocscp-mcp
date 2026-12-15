@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,10 @@ from mcp.server.fastmcp import Context, FastMCP, Image
 
 from .mailbox import MailboxClient, MailboxError, MailboxReply
 from .hooks import HookError, HookManager
+
+
+from .sessions import NoSessionError, SessionManager, SessionMailbox
+from .wizard import LaunchWizard, attach_session as attach_existing_session, elicit_or_return
 
 
 COMMANDS: dict[str, str] = {
@@ -77,16 +82,17 @@ COMMANDS.update(DEBUGGER_COMMANDS)
 
 _GUIDE = """# Operating a local NeoCSCP session through MCP
 
-1. Start one NeoCSCP machine executable with `--mailbox-dir <fresh-directory>` and a valid `--home-ini <file>`.
-2. Point this MCP server at that same mailbox directory. The server communicates with the running process; it does not bundle emulator code or machine data.
-3. Read `neocscp://machine-catalog` before choosing machine-specific devices, targets, or keys. The running process is authoritative; `device_catalog`, `device_describe`, and `device_dump` query its live catalog directly.
-4. Use `control_*`, `media_*`, and `menu_*` tools as needed. Choose only identifiers and values supported by the live catalog or machine reference, and check replies for both the outer mailbox status and any payload `error` field.
-5. Before debugger operations, read `neocscp://debugger-reference` for the active application's command arguments and breakpoint kinds. Use `debugger_hook_register` or `debugger_wait` for breakpoint and polled screen conditions.
-6. Use `observe_screenshot` for the guest-only display frame, or `observe_shell_screenshot` for a shell-inclusive frame from the visible application. Both tools return metadata and the matching PNG image; select based on which frame you need to inspect.
+1. Start this MCP server without `--mailbox-dir` for the primary, wizard-driven flow. Read `neocscp://operator-guide` and use the `launch_machine` prompt or tool with the machine name the user requested.
+2. The wizard searches actual app bundles under `NEOCSCP_APP_ROOT` and the configured `--app-root`. If it finds multiple variants, choose from its returned choices; it never guesses. If no app root is configured, answer its location question with `wizard_answer`.
+3. The wizard reads the app ini's `[home] folder`. If it is missing or empty, answer the home-folder question through `wizard_answer`. If that directory does not exist, the wizard asks for confirmation before creating it.
+4. After configuration, the wizard creates a fresh mailbox, launches the selected app with `--mailbox-dir`, `--home-ini`, and `--config`, then verifies a live `device.catalog` reply before binding. A failed catalog check is a failed launch and the child process is stopped.
+5. Read `neocscp://machine-catalog` before choosing machine-specific devices, targets, or keys. Use `control_*`, `media_*`, and `menu_*` tools only with identifiers and values supported by the live catalog, and check both the outer mailbox status and any payload `error` field.
+6. Read `neocscp://debugger-reference` before debugger operations. Use `debugger_hook_register` or `debugger_wait` for breakpoint and polled screen conditions. Use `observe_screenshot` for the guest display or `observe_shell_screenshot` for a shell-inclusive frame; both return metadata and the matching PNG.
+7. `session_status` reports the current binding and `close_session` stops a wizard-launched app. Apps attached with `attach_session` are detached, never terminated by the server. Wizard-launched apps are also stopped when the server exits.
 
-Start a new mailbox directory for every application session. Mailbox control and display mode are independent: use `--windowed` when the visible application shell is needed for a shell-inclusive frame, and use `--headless` only when headless execution is intended. The home ini must contain a `[home]` section with a `folder` entry pointing to an existing home directory. `observe.tap_audio` reports tap-feedback events, not PCM audio. A PC-8001 hard reset does not take the floppy IPL boot path.
+Manual fallback: start an app yourself with a fresh `--mailbox-dir` and a valid `--home-ini`, then call `attach_session` with that mailbox directory. The live catalog must answer before the binding is accepted.
 
-For `control_key` and `control_key_send`, use virtual-key names documented by the live catalog or the active machine reference. Names such as `VK_A` and `VK_RETURN` are examples only when that machine documents them; never infer a key set from another machine. Media paths are passed to the running app and should refer to files accessible on this computer.
+Mailbox control and display mode are independent: use `--windowed` when the visible application shell is needed for a shell-inclusive frame, and use `--headless` only when headless execution is intended. For `control_key` and `control_key_send`, use virtual-key names documented by the live catalog or active machine reference; never infer a key set from another machine. `observe.tap_audio` reports tap-feedback events, not PCM audio. A PC-8001 hard reset does not take the floppy IPL boot path. Media paths are passed to the running app and should refer to files accessible on this computer.
 """
 
 
@@ -102,6 +108,14 @@ def _pretty_reply(reply: MailboxReply) -> str:
         # with invalid_argument when a requested range extends past the end.
         result["mcp_outcome"] = "partial_success"
     return json.dumps(result, ensure_ascii=False, indent=2)
+
+
+def _mailbox_error(exc: Exception) -> str:
+    if isinstance(exc, NoSessionError):
+        payload = {"status": "no_session", "error_code": "no_session", "message": str(exc)}
+    else:
+        payload = {"status": "error", "error_code": "mailbox_error", "message": str(exc)}
+    return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
 def _find_debugger_section(value: Any) -> dict[str, Any] | None:
@@ -121,7 +135,7 @@ def _find_debugger_section(value: Any) -> dict[str, Any] | None:
     return None
 
 
-def _build_tool(server: FastMCP, mailbox: MailboxClient, command: str) -> None:
+def _build_tool(server: FastMCP, mailbox: SessionMailbox, command: str) -> None:
     tool_name = command.replace(".", "_")
     description = COMMANDS[command] + " Supply command arguments in the payload object."
 
@@ -134,7 +148,7 @@ def _build_tool(server: FastMCP, mailbox: MailboxClient, command: str) -> None:
         try:
             reply = await asyncio.to_thread(mailbox.request, command, payload or {})
         except (MailboxError, ValueError) as exc:
-            return f"Mailbox request failed: {exc}"
+            return _mailbox_error(exc)
         result: list[Any] = [_pretty_reply(reply)]
         if command in {"observe.screenshot", "observe.shell.screenshot"}:
             image_path = mailbox.image_for_reply(reply)
@@ -150,7 +164,36 @@ def _build_tool(server: FastMCP, mailbox: MailboxClient, command: str) -> None:
     server.tool(name=tool_name, description=description)(handler)
 
 
-def create_server(mailbox: MailboxClient) -> FastMCP:
+def create_server(
+    mailbox: MailboxClient | None = None,
+    *,
+    app_root: str | Path | None = None,
+    sessions_dir: str | Path | None = None,
+    startup_timeout: float = 30.0,
+    mailbox_timeout: float = 12.0,
+    poll_interval: float = 0.05,
+) -> FastMCP:
+    session_manager = SessionManager(mailbox)
+    dynamic_mailbox = SessionMailbox(session_manager)
+    wizard_options: dict[str, Any] = {}
+    if sessions_dir is not None:
+        wizard_options["sessions_dir"] = sessions_dir
+    wizard = LaunchWizard(
+        session_manager,
+        app_root=app_root,
+        startup_timeout=startup_timeout,
+        mailbox_timeout=mailbox_timeout,
+        poll_interval=poll_interval,
+        **wizard_options,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_server: FastMCP):
+        try:
+            yield {}
+        finally:
+            await asyncio.to_thread(session_manager.shutdown)
+
     server = FastMCP(
         name="NeoCSCP Local Mailbox",
         instructions=(
@@ -159,6 +202,7 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
             "The catalog is retrieved from the active emulator, not bundled data."
         ),
         log_level="WARNING",
+        lifespan=lifespan,
     )
 
     @server.resource(
@@ -169,10 +213,10 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
     )
     async def machine_catalog() -> str:
         try:
-            reply = await asyncio.to_thread(mailbox.request, "device.catalog", {})
+            reply = await asyncio.to_thread(dynamic_mailbox.request, "device.catalog", {})
             return json.dumps(reply.payload, ensure_ascii=False, indent=2)
         except (MailboxError, ValueError) as exc:
-            return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+            return _mailbox_error(exc)
 
     @server.resource(
         "neocscp://debugger-reference",
@@ -182,7 +226,7 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
     )
     async def debugger_reference() -> str:
         try:
-            reply = await asyncio.to_thread(mailbox.request, "device.catalog", {})
+            reply = await asyncio.to_thread(dynamic_mailbox.request, "device.catalog", {})
             if reply.envelope.get("status") != "ok":
                 return json.dumps({"error": "device.catalog did not succeed", "envelope": reply.envelope}, ensure_ascii=False, indent=2)
             section = _find_debugger_section(reply.payload)
@@ -190,7 +234,7 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
                 return json.dumps({"error": "live catalog has no debugger section"}, ensure_ascii=False, indent=2)
             return json.dumps(section, ensure_ascii=False, indent=2)
         except (MailboxError, ValueError) as exc:
-            return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+            return _mailbox_error(exc)
 
     @server.resource(
         "neocscp://operator-guide",
@@ -207,7 +251,7 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
     )
     async def operate_machine() -> str:
         try:
-            reply = await asyncio.to_thread(mailbox.request, "device.catalog", {})
+            reply = await asyncio.to_thread(dynamic_mailbox.request, "device.catalog", {})
             if reply.envelope.get("status") == "ok":
                 catalog: Any = reply.payload
             else:
@@ -217,8 +261,13 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
                     "payload": reply.payload,
                 }
         except (MailboxError, ValueError) as exc:
-            catalog = {"error": str(exc)}
+            catalog = json.loads(_mailbox_error(exc))
         live_catalog = json.dumps(catalog, ensure_ascii=False, indent=2)
+        if isinstance(catalog, dict) and catalog.get("status") == "no_session":
+            return (
+                "No NeoCSCP session is bound. Use launch_machine to discover and start an app, "
+                "or attach_session to connect to an already-running app, then read the live catalog."
+            )
         return (
             "Read neocscp://operator-guide and neocscp://machine-catalog first. "
             "Treat the live catalog below as authoritative for this running machine: "
@@ -234,15 +283,89 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
         )
 
     for command in COMMANDS:
-        _build_tool(server, mailbox, command)
+        _build_tool(server, dynamic_mailbox, command)
 
-    hook_manager = HookManager(mailbox)
+    @server.prompt(
+        name="launch_machine",
+        description="Discover, configure, launch, and bind the machine requested by the user.",
+    )
+    async def launch_machine_prompt(
+        machine_name: Annotated[str, Field(description="Requested human-readable machine name, such as PC-8001.")],
+    ) -> str:
+        return (
+            f"Launch {machine_name!r} through the launch_machine tool. Follow every needs_input result "
+            "through wizard_answer; do not choose among variants without the user's selection, and do not "
+            "create a missing home directory until the wizard asks and the user confirms. Once ready, read "
+            "neocscp://machine-catalog and operate only with values from that live catalog."
+        )
+
+    async def launch_machine(
+        machine_name: Annotated[str, Field(description="Requested machine name, for example PC-8001 or X1turbo.")],
+        app_root: Annotated[str | None, Field(description="Optional app-bundle search root for this request.")] = None,
+        ctx: Context = None,
+    ) -> str:
+        result = await asyncio.to_thread(wizard.start, machine_name, app_root=app_root)
+        result = await elicit_or_return(result, ctx, wizard)
+        return json.dumps(result, ensure_ascii=False, indent=2)
+
+    server.tool(
+        name="launch_machine",
+        description="Find the requested app, resolve its home-folder configuration, launch it, verify its live catalog, then bind the session.",
+    )(launch_machine)
+
+    async def wizard_answer(
+        flow_id: Annotated[str, Field(description="flow_id returned by launch_machine or wizard_answer.")],
+        answer: Annotated[str | bool, Field(description="Answer the current wizard question; confirm directory creation with true only after user approval.")],
+        ctx: Context = None,
+    ) -> str:
+        result = await asyncio.to_thread(wizard.answer, flow_id, answer)
+        result = await elicit_or_return(result, ctx, wizard)
+        return json.dumps(result, ensure_ascii=False, indent=2)
+
+    server.tool(
+        name="wizard_answer",
+        description="Answer the active launch wizard question and continue the same flow.",
+    )(wizard_answer)
+
+    async def attach_session_tool(
+        mailbox_dir: Annotated[str, Field(description="Mailbox directory of an already-running NeoCSCP app.")],
+        machine_name: Annotated[str | None, Field(description="Optional human-readable machine name.")] = None,
+        machine_id: Annotated[str | None, Field(description="Optional machine identifier.")] = None,
+    ) -> str:
+        result = await asyncio.to_thread(
+            attach_existing_session,
+            session_manager,
+            mailbox_dir,
+            timeout=mailbox_timeout,
+            poll_interval=poll_interval,
+            machine_name=machine_name,
+            machine_id=machine_id,
+        )
+        return json.dumps(result, ensure_ascii=False, indent=2)
+
+    server.tool(
+        name="attach_session",
+        description="Bind an already-running app after verifying its live device.catalog mailbox reply; never terminates that app.",
+    )(attach_session_tool)
+
+    async def session_status() -> str:
+        return json.dumps(session_manager.status(), ensure_ascii=False, indent=2)
+
+    server.tool(name="session_status", description="Report the bound machine, mailbox directory, app PID, and session origin.")(session_status)
+
+    async def close_session() -> str:
+        result = await asyncio.to_thread(session_manager.close_current)
+        return json.dumps(result, ensure_ascii=False, indent=2)
+
+    server.tool(name="close_session", description="Stop a wizard-launched app and unbind, or detach from an attached app.")(close_session)
+
+    hook_manager = HookManager(dynamic_mailbox)
 
     async def debugger_frame_signature() -> str:
         try:
             return json.dumps(await hook_manager.frame_signature(), ensure_ascii=False, indent=2)
         except (HookError, MailboxError, ValueError) as exc:
-            return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+            return _mailbox_error(exc)
 
     server.tool(
         name="debugger_frame_signature",
@@ -277,7 +400,7 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
                 indent=2,
             )
         except (HookError, MailboxError, ValueError) as exc:
-            return json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2)
+            return _mailbox_error(exc)
 
     server.tool(
         name="debugger_hook_register",
@@ -292,7 +415,11 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
     async def debugger_hook_remove(
         hook_id: Annotated[str, Field(description="Hook identifier returned by debugger_hook_register.")],
     ) -> str:
-        return json.dumps(await hook_manager.remove(hook_id), ensure_ascii=False, indent=2)
+        try:
+            result = await hook_manager.remove(hook_id)
+            return json.dumps(result, ensure_ascii=False, indent=2)
+        except (HookError, MailboxError, ValueError) as exc:
+            return _mailbox_error(exc)
 
     server.tool(name="debugger_hook_remove", description="Remove one debugger hook and clear its owned breakpoint.")(debugger_hook_remove)
 
@@ -318,7 +445,7 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
             )
             return json.dumps(result, ensure_ascii=False, indent=2)
         except (HookError, MailboxError, ValueError) as exc:
-            return json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False, indent=2)
+            return _mailbox_error(exc)
 
     server.tool(
         name="debugger_wait",
@@ -337,14 +464,17 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
         if command not in COMMANDS:
             return "Unsupported command. Use one of the specific registered tools."
         try:
-            reply = await asyncio.to_thread(mailbox.request, command, payload or {})
+            reply = await asyncio.to_thread(dynamic_mailbox.request, command, payload or {})
         except (MailboxError, ValueError) as exc:
-            return f"Mailbox request failed: {exc}"
+            return _mailbox_error(exc)
         result: list[Any] = [_pretty_reply(reply)]
         if command in {"observe.screenshot", "observe.shell.screenshot"}:
-            image_path = mailbox.image_for_reply(reply)
+            image_path = dynamic_mailbox.image_for_reply(reply)
             if image_path is not None:
-                result.append(Image(path=image_path))
+                try:
+                    result.append(Image(path=image_path))
+                except OSError as exc:
+                    result.append(f"The screenshot metadata was returned, but its PNG could not be opened: {exc}")
         return result if len(result) > 1 else result[0]
 
     server.tool(
@@ -356,13 +486,23 @@ def create_server(mailbox: MailboxClient) -> FastMCP:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="NeoCSCP local mailbox MCP server (stdio transport)")
-    parser.add_argument("--mailbox-dir", required=True, help="Mailbox directory used by the running NeoCSCP process")
+    parser.add_argument("--mailbox-dir", help="Optional mailbox directory for startup-bound mode; omit for the launch wizard")
+    parser.add_argument("--app-root", help="Optional app-bundle search root used by launch_machine")
+    parser.add_argument("--sessions-dir", help="Directory for fresh wizard-launched mailbox sessions")
     parser.add_argument("--timeout", type=float, default=12.0, help="Seconds to wait for each mailbox reply")
     parser.add_argument("--poll-interval", type=float, default=0.05, help="Seconds between mailbox reply checks")
+    parser.add_argument("--startup-timeout", type=float, default=30.0, help="Seconds to wait for wizard app mailbox startup")
     args = parser.parse_args(argv)
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
-    mailbox = MailboxClient(args.mailbox_dir, timeout=args.timeout, poll_interval=args.poll_interval)
-    server = create_server(mailbox)
+    mailbox = MailboxClient(args.mailbox_dir, timeout=args.timeout, poll_interval=args.poll_interval) if args.mailbox_dir else None
+    server = create_server(
+        mailbox,
+        app_root=args.app_root,
+        sessions_dir=args.sessions_dir,
+        startup_timeout=args.startup_timeout,
+        mailbox_timeout=args.timeout,
+        poll_interval=args.poll_interval,
+    )
     server.run(transport="stdio")
 
 

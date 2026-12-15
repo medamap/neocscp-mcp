@@ -20,7 +20,7 @@ Run the one-shot setup script from the repository root:
 bash scripts/setup.sh
 ```
 
-The script creates `.venv`, installs this package and its test dependency, creates a mailbox directory, and prints the MCP client configuration JSON. Preserve that JSON exactly when reporting completion. The setup mailbox is an empty destination until a NeoCSCP application is started with it.
+The script creates `.venv`, installs this package and its test dependency, and prints an unbound MCP client configuration JSON for the launch wizard. Preserve that JSON exactly when reporting completion. If `NEOCSCP_APP_ROOT` is set when running the script, the configured app search root is included.
 
 ## 3. Run the test suite
 
@@ -30,9 +30,13 @@ The script creates `.venv`, installs this package and its test dependency, creat
 
 Report the pass/fail result. If tests fail, include the failing test names and concise error details.
 
-## 4. Optionally start a live application session
+## 4. Use the launch wizard (recommended)
 
-When the user has supplied or identified a NeoCSCP executable and an existing machine home folder, start a fresh session with:
+Connect the MCP client using the unbound configuration printed by setup. Call the `launch_machine` prompt or tool with the requested machine name. The wizard searches `NEOCSCP_APP_ROOT` and the server's `--app-root`; if neither finds a matching app, answer its app-root question through `wizard_answer`. Choose explicitly if multiple real app variants are returned. Answer the home-folder question through the wizard and confirm before it creates a missing directory. Wait for `status: ready`, which means the live `device.catalog` reply was verified, then inspect `neocscp://machine-catalog` before operating the app.
+
+## 5. Manual session fallback
+
+To connect to an already-running app, use `attach_session` with its mailbox directory. To start a fresh manual session when an executable and existing home folder are already identified, use:
 
 ```sh
 .venv/bin/python scripts/start_session.py \
@@ -40,11 +44,11 @@ When the user has supplied or identified a NeoCSCP executable and an existing ma
   --home-folder /path/to/existing-machine-home
 ```
 
-Wait for the helper to confirm that the application created its mailbox spools. The helper launches the application, creates a fresh mailbox directory and `[home]` ini, and prints the matching MCP client configuration. Use this session-specific JSON in place of the setup mailbox JSON when connecting to the running application. Do not invent an executable or home-folder path.
+Wait for the helper to confirm that the application created its mailbox spools. The helper launches the application, creates a fresh mailbox directory and `[home]` ini, and prints a bound-mode MCP configuration. Do not invent an executable or home-folder path.
 
 Add `--windowed` when the user needs the visible application shell; add `--headless` only when headless execution is intended. Do not pass both options.
 
-## 5. Optional X1 fixture smoke test
+## 6. Optional X1 fixture smoke test
 
 The supplied `scripts/e2e_x1turbo.py` is an X1-specific test fixture. Run it only when an X1 executable and its ROM/font home are available:
 

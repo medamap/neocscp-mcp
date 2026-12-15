@@ -138,3 +138,32 @@ def test_debugger_reference_reads_the_live_catalog_section() -> None:
         return json.loads(contents[0].content)
 
     assert asyncio.run(read()) == expected
+
+
+
+def test_unbound_server_registers_launch_and_session_lifecycle_tools(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("NEOCSCP_APP_ROOT", raising=False)
+    server = create_server(None, sessions_dir=tmp_path / "sessions")
+    tool_names = {tool.name for tool in server._tool_manager.list_tools()}
+    assert {"launch_machine", "wizard_answer", "attach_session", "session_status", "close_session"} <= tool_names
+    assert "launch_machine" in {prompt.name for prompt in server._prompt_manager.list_prompts()}
+
+    async def call_unbound_tools():
+        control = await server.call_tool("control_key", {})
+        status = await server.call_tool("session_status", {})
+        catalog = await server.read_resource("neocscp://machine-catalog")
+        pending = await server.call_tool("launch_machine", {"machine_name": "PC-8001"})
+        return control, status, catalog, pending
+
+    control, status, catalog, pending = asyncio.run(call_unbound_tools())
+
+    def tool_text(result):
+        blocks = result[0] if isinstance(result, tuple) else result
+        return blocks[0].text
+
+    assert json.loads(tool_text(control))["status"] == "no_session"
+    assert json.loads(tool_text(status))["status"] == "no_session"
+    assert json.loads(catalog[0].content)["status"] == "no_session"
+    launch_result = json.loads(tool_text(pending))
+    assert launch_result["status"] == "needs_input"
+    assert launch_result["input"]["kind"] == "app_root"

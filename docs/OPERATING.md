@@ -1,27 +1,27 @@
 # Local operating notes
 
-`neocscp-mcp` attaches to a NeoCSCP process that has already been started with `--mailbox-dir`. The emulator remains the owner of its mailbox; the MCP process only appends command envelopes and correlates reply envelopes by request ID.
+`neocscp-mcp` can start unbound and launch a machine through its MCP wizard. Startup-bound mode with `--mailbox-dir` remains available for compatibility and manual workflows. The emulator owns its mailbox; the MCP server appends command envelopes and matches replies by request ID.
 
-## Session checklist
+## Recommended: launch through MCP
 
-- Give each app process a newly created mailbox directory. Do not point two MCP servers at one mailbox session.
-- On macOS, prepare the home ini before starting the app. It must include `[home]` and `folder = <existing-directory>`.
-- Start the application with `--mailbox-dir` and `--home-ini`, then start `neocscp-mcp --mailbox-dir <same-directory>` through an MCP client's stdio configuration. Mailbox control and display mode are independent: use `--windowed` when a shell-inclusive frame is needed, and pass `--headless` only when headless execution is intended.
-- Read the live machine-catalog resource before choosing device-specific operations, keys, or targets. The server contains no baked-in machine catalog.
-- For a visual check, use `observe_screenshot`. The MCP result contains frame metadata and, when the app produced the PNG artifact, an image block.
+- Start the MCP server without `--mailbox-dir`. Configure a known search location with `NEOCSCP_APP_ROOT` or `--app-root`; otherwise the wizard asks for an app directory.
+- Call the `launch_machine` prompt or tool with the requested human-readable machine name. The wizard searches real app bundles and returns explicit choices when multiple variants match. Do not guess a variant.
+- The wizard reads the selected app's ini and resolves `[home] folder`. If the entry is missing or empty, answer the home-folder question through `wizard_answer`. If the selected directory does not exist, creation requires the user's confirmation.
+- The wizard writes the ini, creates a fresh mailbox directory, launches the existing app with `--mailbox-dir`, `--home-ini`, and `--config`, and waits for a live `device.catalog` reply before binding the session. A failed catalog check is a failed launch and the child process is stopped.
+- When the client supports MCP elicitation, questions are asked in-band; otherwise the tool returns a structured `needs_input` payload with a `flow_id`. Send the user's answer back through `wizard_answer` so the same wizard flow continues.
+- Use `session_status` for the bound machine, mailbox directory, app PID, and session origin. `close_session` stops a wizard-launched app. Wizard-launched processes are also stopped when the MCP server exits.
 
-## Screenshot frame selection
+## Manual fallback: attach or startup-bound mode
 
-Use `observe_screenshot` for the guest-only machine display. Use `observe_shell_screenshot` when you need the visible application window and surrounding shell in the captured frame. These tools return distinct frame sources with their own metadata and PNG; choose the source that matches whether the host shell should appear.
+- To connect to an already-running app, call `attach_session` with its mailbox directory. The server verifies that the live catalog responds before binding. Closing an attached session only detaches; the app is never terminated by the server.
+- For a legacy client configuration, start the MCP server with `--mailbox-dir <same-directory>` after starting the app yourself. Use a new mailbox directory for every app process.
+- `scripts/start_session.py` remains available when the executable and an existing home folder are already known. It launches the app, waits for mailbox spools, and prints a startup-bound MCP configuration.
 
-Mailbox responses can arrive after a frame boundary. The server waits for the matching request ID instead of assuming that the next line belongs to its latest command. Check both the envelope status and the decoded command payload; a payload-level error can exist even when an outer response was received.
+## Operating the bound machine
 
-## Supported operations
-
-Dedicated tools mirror the documented command families: catalog queries (`device_catalog`, `device_describe`, `device_dump`); observation (`observe_list`, `observe_targets`, `observe_memory`, `observe_screenshot`, `observe_shell_screenshot`, `observe_error`); controls (`control_key`, `control_key_send`, `control_mouse`, `control_joystick`, `control_reset`, `control_wait_vblank`, `control_error`); media (`media_list`, `media_slots`, `media_state`, `media_status`, `media_query`, insert/mount/open, eject/unmount/close, recent and menu); menu query/invoke; and the 19 live-catalog-declared debugger tools. The general `mailbox_command` entry accepts only topics registered by the server.
-
-`control_key` uses an action such as `tap` and a virtual key documented by the live catalog or active machine reference. A name such as `VK_A` is only an example when that machine declares it. For machine-specific behavior, consult the live catalog and reply rather than assuming a device configuration. Mailbox control does not determine display mode: use `--windowed` for the visible shell or explicit `--headless` for headless execution. `observe.tap_audio` is event feedback rather than PCM, and PC-8001 hard reset is not a floppy IPL operation.
-
-Before issuing debugger commands, read `neocscp://debugger-reference`; its command argument declarations and breakpoint kinds come from the active application. See [Debugger tools and observation hooks](DEBUGGING.md) for the MCP-side reference, including breakpoint notifications with register snapshots, OCR text matching, frame hashes, image-feature matching, registration lifecycle, notification throttling, and timeout waits. Listen for info-level MCP logging notifications to receive hook events.
-
-For raw memory reads, preserve the original envelope and payload. If the envelope status is `invalid_argument` but `payload.byte_count` is greater than zero, the MCP wrapper marks the response `partial_success`; consume those returned bytes rather than treating the result as an empty read.
+- Read `neocscp://machine-catalog` before choosing device-specific operations, keys, or targets. The active application is authoritative; the server does not contain a baked-in machine catalog.
+- Use only identifiers and values documented by the live catalog or active machine reference. Check both the outer mailbox status and any payload `error` field.
+- For visual inspection, use `observe_screenshot` for the guest-only display or `observe_shell_screenshot` for a shell-inclusive frame. These tools return frame metadata and, when available, the matching PNG image.
+- Read `neocscp://debugger-reference` before debugger operations. Breakpoint and polled observation helpers are documented in [Debugger tools and observation hooks](DEBUGGING.md).
+- Mailbox control and display mode are independent. Use `--windowed` when the visible application shell is needed and use `--headless` only when headless execution is intended.
+- `observe.tap_audio` reports tap-feedback events rather than PCM audio. PC-8001 hard reset does not take the floppy IPL route.

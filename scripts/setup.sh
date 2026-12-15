@@ -18,8 +18,8 @@ fi
 
 "$venv_python" -m pip install -e ".[test]" >&2
 
-mailbox_dir="${NEOCSCP_MAILBOX_DIR:-$HOME/.local/share/neocscp/sessions/setup}"
-mkdir -p "$mailbox_dir"
-"$venv_python" -m neocscp_mcp.client_config \
-  --python-executable "$venv_python" \
-  --mailbox-dir "$mailbox_dir"
+config_args=(--python-executable "$venv_python")
+if [[ -n "${NEOCSCP_APP_ROOT:-}" ]]; then
+  config_args+=(--app-root "$NEOCSCP_APP_ROOT")
+fi
+"$venv_python" -m neocscp_mcp.client_config "${config_args[@]}"

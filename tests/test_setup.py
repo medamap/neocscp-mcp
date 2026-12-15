@@ -88,3 +88,26 @@ def test_session_helper_creates_session_and_prints_matching_config(
     assert Path(server["args"][-1]).is_dir()
     assert "Started NeoCSCP PID 4242" in captured.err
     assert observed["kwargs"]["start_new_session"] is True
+
+
+def test_client_config_defaults_to_unbound_and_can_include_app_root(tmp_path: Path) -> None:
+    python = tmp_path / "venv" / "bin" / "python"
+    app_root = tmp_path / "Apps"
+
+    config = build_client_config(python, app_root=app_root)
+    server = config["mcpServers"]["neocscp"]
+
+    assert server["command"] == os.path.abspath(python)
+    assert server["args"] == ["-m", "neocscp_mcp", "--app-root", os.path.abspath(app_root)]
+
+
+def test_client_config_cli_omits_mailbox_dir_by_default(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from neocscp_mcp.client_config import main as client_config_main
+
+    python = tmp_path / "venv" / "bin" / "python"
+    assert client_config_main(["--python-executable", str(python)]) == 0
+    config = json.loads(capsys.readouterr().out)
+
+    assert config["mcpServers"]["neocscp"]["args"] == ["-m", "neocscp_mcp"]

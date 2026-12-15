@@ -15,6 +15,8 @@ The server is a separate process: it writes mailbox requests and waits for the r
 - `observe_screenshot`, which returns mailbox metadata and the captured PNG as an MCP image.
 - `observe_shell_screenshot`, which returns mailbox metadata and the shell-inclusive frame as an MCP image.
 - `debugger_hook_register`, `debugger_hook_list`, `debugger_hook_remove`, `debugger_wait`, and `debugger_frame_signature` for breakpoint notifications and polled screen conditions.
+- The `launch_machine` prompt/tool discovers and starts an app; continue its questions with `wizard_answer`. `attach_session`, `session_status`, and `close_session` support existing apps and session lifecycle.
+- The server may start without `--mailbox-dir`; mailbox tools return a structured `no_session` result until a session is bound. Startup-bound mode remains available.
 
 ## One-shot setup
 
@@ -24,11 +26,17 @@ Python 3.10 or later is required. From the repository root, run:
 bash scripts/setup.sh
 ```
 
-The script creates `.venv`, installs the package and its test dependency, creates a mailbox directory, and prints MCP client configuration JSON with absolute paths. Set `NEOCSCP_MAILBOX_DIR` to choose a different directory. The setup mailbox is an empty destination until a NeoCSCP application is started with it. See [SETUP.md](SETUP.md) for instructions written for an LLM that has been handed this repository.
+The script prepares `.venv` and the test dependency, then prints an MCP client configuration that does not bind to a mailbox at startup. Set `NEOCSCP_APP_ROOT` when running the script to include a known app search root, or configure `--app-root` in the client settings. See [SETUP.md](SETUP.md) for instructions written for an LLM that has been handed this repository.
 
-## Start a mailbox session
+## Launch from MCP (recommended)
 
-Use the session helper with an application executable and an existing machine home folder:
+Start the server with the unbound configuration printed by setup, then pass the requested machine name (for example, `PC-8001`) to the `launch_machine` prompt or tool. The wizard searches real apps under `NEOCSCP_APP_ROOT`, then the server's `--app-root`. If several variants match, it returns choices rather than guessing. If no app root is configured, provide the directory through `wizard_answer`.
+
+The wizard reads `[home] folder` from the selected app's ini. If the value is missing or empty, it asks for a home folder; if that directory does not exist, it asks before creating it. After confirmation, it updates the ini, creates a fresh mailbox, launches the app, and binds only after a live `device.catalog` reply. Send all wizard answers through `wizard_answer`. Use `session_status` to inspect the binding and PID; `close_session` stops apps launched by the wizard.
+
+## Manual launch and attach (fallback)
+
+To connect to an app that is already running, pass its mailbox directory to `attach_session`. To prepare a fresh manual session, use the helper with an executable and existing home folder:
 
 ```sh
 .venv/bin/python scripts/start_session.py \
@@ -36,11 +44,11 @@ Use the session helper with an application executable and an existing machine ho
   --home-folder "$HOME/Documents/NeoCSCP/machine-home"
 ```
 
-The helper creates a fresh mailbox directory and a home ini, starts the application with `--mailbox-dir` and `--home-ini`, waits for the mailbox spools, and prints the matching MCP client configuration. Add `--windowed` when you need the visible application shell, or pass `--headless` explicitly when headless execution is intended. Mailbox control and display mode are independent.
+The helper creates a fresh mailbox and home ini, launches the app with `--mailbox-dir` and `--home-ini`, waits for its spools, and prints a bound-mode MCP configuration. Add `--windowed` for a visible application shell, or pass `--headless` only when headless execution is intended. The server terminates wizard-launched apps on close or server exit; attached apps are detached but never terminated.
 
 ## Connect an MCP client
 
-The setup script and session helper emit JSON in this shape. Use the exact JSON they print, including the absolute interpreter and mailbox paths:
+For the recommended launch-wizard flow, setup emits unbound JSON in this shape. Use the exact JSON it prints, including the absolute interpreter path:
 
 ```json
 {
@@ -48,15 +56,16 @@ The setup script and session helper emit JSON in this shape. Use the exact JSON 
     "neocscp": {
       "command": "/absolute/path/to/neocscp-mcp/.venv/bin/python",
       "args": [
-        "-m", "neocscp_mcp",
-        "--mailbox-dir", "/absolute/path/to/mailbox-session"
+        "-m", "neocscp_mcp"
       ]
     }
   }
 }
 ```
 
-After connecting, read `neocscp://machine-catalog` for the live device catalog and `neocscp://operator-guide` for operating notes. For example, if the running machine's catalog documents `VK_A`, call `control_key` with `{"action":"tap","virtual_key":"VK_A"}`, then call `observe_screenshot` to inspect the displayed frame. Do not assume a key name or device layout from another machine.
+To set a fixed search root, add `"--app-root", "/absolute/path/to/Apps"` to `args`. For the manual fallback, use the bound-mode JSON printed by `scripts/start_session.py`.
+
+After connecting, read `neocscp://operator-guide`, launch a machine through the wizard, and read `neocscp://machine-catalog` for its live device catalog. For example, if the catalog documents `VK_A`, call `control_key` with `{"action":"tap","virtual_key":"VK_A"}`, then call `observe_screenshot` to inspect the displayed frame. Do not assume a key name or device layout from another machine.
 
 The server checks the mailbox reply's outer status and preserves the decoded payload, including any `error` value. Deferred operations are matched by their unique request ID, so startup notifications and other replies do not get mistaken for the requested result. Raw memory reads with `invalid_argument` and a positive `byte_count` are surfaced as `mcp_outcome: "partial_success"` so useful bytes are not mistaken for a failed tool call.
 
