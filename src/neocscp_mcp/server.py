@@ -34,6 +34,9 @@ COMMANDS: dict[str, str] = {
     "observe.error": "Read the most recent observation error details.",
     "control.key": "Send one virtual-key action. Typical fields are action and virtual_key, for example tap and VK_A.",
     "control.key_send": "Send a sequence of virtual-key input events.",
+    "control.text_send": "Send ASCII text through the machine's existing frame-paced AutoKey queue; payload requires text.",
+    "control.text_status": "Read whether AutoKey text delivery is running and how many key events remain queued.",
+    "control.text_stop": "Stop the machine's existing AutoKey text delivery.",
     "control.mouse": "Send a mouse movement or button action.",
     "control.joystick": "Send a joystick input state.",
     "control.reset": "Reset the emulated machine.",
@@ -95,6 +98,7 @@ To create a blank disk, call `media_create` with `kind`, an absolute `path`, and
 Manual fallback: start an app yourself with a fresh `--mailbox-dir` and a valid `--home-ini`, then call `attach_session` with that mailbox directory. The live catalog must answer before the binding is accepted.
 
 Mailbox control and display mode are independent: use `--windowed` when the visible application shell is needed for a shell-inclusive frame, and use `--headless` only when headless execution is intended. For `control_key` and `control_key_send`, use virtual-key names documented by the live catalog or active machine reference; never infer a key set from another machine. `observe.tap_audio` reports tap-feedback events, not PCM audio. A PC-8001 hard reset does not take the floppy IPL boot path. Media paths are passed to the running app and should refer to files accessible on this computer.
+For long strings or programs, use `control_text_send` with an ASCII `text` payload; do not emulate text entry by repeating `control_key`. LF and CRLF are normalized to the guest's CR/Enter. `control_text_status` reports the active AutoKey state and pending FIFO events, and `control_text_stop` uses the core's native stop operation. Sending new text replaces the previous AutoKey queue.
 """
 
 

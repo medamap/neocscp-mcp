@@ -69,6 +69,40 @@ def test_media_create_tool_dispatches_payload_and_documents_guest_formatting() -
     assert "FORMAT" in guide
 
 
+def test_autokey_text_tools_forward_program_payload_and_document_native_pacing() -> None:
+    class RecordingMailbox:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        def request(self, command: str, payload=None) -> MailboxReply:
+            self.calls.append((command, dict(payload or {})))
+            return MailboxReply("text-1", command, {"status": "ok"}, {"running": True})
+
+    mailbox = RecordingMailbox()
+    server = create_server(mailbox)  # type: ignore[arg-type]
+    program = '10 PRINT "OK"\n20 END\nRUN\n'
+
+    async def exercise() -> str:
+        await server.call_tool("control_text_send", {"payload": {"text": program}})
+        await server.call_tool("control_text_status", {"payload": {}})
+        await server.call_tool("control_text_stop", {"payload": {}})
+        contents = await server.read_resource("neocscp://operator-guide")
+        return contents[0].content
+
+    guide = asyncio.run(exercise())
+
+    assert mailbox.calls == [
+        ("control.text_send", {"text": program}),
+        ("control.text_status", {}),
+        ("control.text_stop", {}),
+    ]
+    assert "control_text_send" in guide
+    assert "control_key" in guide
+    assert "do not emulate text entry by repeating `control_key`" in guide
+    assert "control_text_status" in guide
+    assert "control_text_stop" in guide
+
+
 def test_operate_machine_prompt_uses_live_catalog_and_general_guidance(tmp_path: Path) -> None:
     catalog = {
         "machine": {"name": "TestMachine-42"},
