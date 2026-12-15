@@ -32,6 +32,43 @@ def test_server_advertises_mailbox_topics_and_context(tmp_path: Path) -> None:
     assert "operate_x1_family" not in prompt_names
 
 
+def test_media_create_tool_dispatches_payload_and_documents_guest_formatting() -> None:
+    class RecordingMailbox:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        def request(self, command: str, payload=None) -> MailboxReply:
+            self.calls.append((command, dict(payload or {})))
+            return MailboxReply(
+                "create-1",
+                command,
+                {"status": "ok"},
+                {"created_path": "/tmp/blank-2hd.d88", "file_size_bytes": 819200},
+            )
+
+    mailbox = RecordingMailbox()
+    server = create_server(mailbox)  # type: ignore[arg-type]
+    payload = {
+        "kind": "floppy",
+        "path": "/tmp/blank-2hd.d88",
+        "d88_type": 32,
+        "slot": 1,
+        "mount": True,
+    }
+
+    async def exercise() -> tuple[object, str]:
+        result = await server.call_tool("media_create", {"payload": payload})
+        contents = await server.read_resource("neocscp://operator-guide")
+        return result, contents[0].content
+
+    result, guide = asyncio.run(exercise())
+
+    assert mailbox.calls == [("media.create", payload)]
+    assert "blank-2hd.d88" in str(result)
+    assert "media_create" in guide
+    assert "FORMAT" in guide
+
+
 def test_operate_machine_prompt_uses_live_catalog_and_general_guidance(tmp_path: Path) -> None:
     catalog = {
         "machine": {"name": "TestMachine-42"},
