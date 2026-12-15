@@ -69,6 +69,44 @@ def test_media_create_tool_dispatches_payload_and_documents_guest_formatting() -
     assert "FORMAT" in guide
 
 
+def test_x1_text_guide_uses_declared_targets_and_live_catalog_is_forwarded() -> None:
+    catalog = {
+        "devices": [
+            {
+                "device_key": "z80_0",
+                "regions": [{"key": "text.characters"}, {"key": "text.attributes"}],
+            }
+        ]
+    }
+
+    class CatalogMailbox:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        def request(self, command: str, payload=None) -> MailboxReply:
+            self.calls.append((command, dict(payload or {})))
+            return MailboxReply("catalog-1", command, {"status": "ok"}, catalog)
+
+    mailbox = CatalogMailbox()
+    server = create_server(mailbox)  # type: ignore[arg-type]
+
+    async def read_resources() -> tuple[dict, str]:
+        catalog_contents = await server.read_resource("neocscp://machine-catalog")
+        guide_contents = await server.read_resource("neocscp://operator-guide")
+        return json.loads(catalog_contents[0].content), guide_contents[0].content
+
+    forwarded_catalog, guide = asyncio.run(read_resources())
+
+    assert mailbox.calls == [("device.catalog", {})]
+    assert forwarded_catalog == catalog
+    assert "`text.characters`" in guide
+    assert "`text.attributes`" in guide
+    assert "R12/R13" in guide
+    assert "R1, R6, and R9" in guide
+    assert "do not infer a header or stride" in guide
+    assert "raw `devN.state` bytes" in guide
+
+
 def test_autokey_text_tools_forward_program_payload_and_document_native_pacing() -> None:
     class RecordingMailbox:
         def __init__(self) -> None:
